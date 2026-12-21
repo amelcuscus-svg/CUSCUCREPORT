@@ -179,13 +179,26 @@ if('serviceWorker' in navigator && (location.protocol==='https:' || location.hos
 }
 
 </script>
-<!-- Supabase authentication + cloud sync -->
-<div id="cloudLogin" style="position:fixed;inset:0;z-index:1000;background:linear-gradient(145deg,#f2e8ff,#fff8ef);display:flex;align-items:center;justify-content:center;padding:18px">
- <div style="width:min(420px,100%);background:#fff;border:1px solid #eadff2;border-radius:24px;padding:24px;box-shadow:0 18px 55px #4e247e20">
-  <div style="text-align:center;font-size:34px">🍊</div><h2 style="text-align:center;color:#4e247e;margin:8px 0">CUSCUS REPORT CENTER</h2><p style="text-align:center;color:#897d96;font-size:12px;margin:0 0 18px">Login untuk membuka dashboard</p>
-  <div class="field"><label>Email</label><input id="cloudEmail" type="email" autocomplete="username" placeholder="Email akun"></div>
-  <div class="field"><label>Password</label><input id="cloudPassword" type="password" autocomplete="current-password" placeholder="Password"></div>
-  <button class="btn primary full" id="cloudLoginBtn">Login</button><p id="cloudLoginStatus" style="font-size:11px;color:#897d96;text-align:center;margin:12px 0 0"></p>
+<!-- CUSCUS role selection: creator is public, admin uses Supabase Auth -->
+<div id="cloudLogin" style="position:fixed;inset:0;z-index:1000;background:linear-gradient(145deg,#f2e8ff,#fff8ef);display:flex;align-items:center;justify-content:center;padding:18px;overflow:auto">
+ <div style="width:min(440px,100%);background:#fff;border:1px solid #eadff2;border-radius:26px;padding:25px;box-shadow:0 18px 55px #4e247e20">
+  <div style="text-align:center;font-size:38px">🍊</div><h2 style="text-align:center;color:#4e247e;margin:8px 0">CUSCUS REPORT CENTER</h2><p style="text-align:center;color:#897d96;font-size:12px;margin:0 0 20px">Pilih akses untuk melanjutkan</p>
+  <div id="roleChooser" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+   <button type="button" id="chooseCreator" style="border:1px solid #f5d6a9;background:#fff5e7;border-radius:18px;padding:20px 10px;color:#75451b;cursor:pointer"><div style="font-size:28px">🧡</div><b style="display:block;margin:8px 0 4px">CREATOR</b><small>Pilih username</small></button>
+   <button type="button" id="chooseAdmin" style="border:1px solid #dfd1f0;background:#f5effc;border-radius:18px;padding:20px 10px;color:#4e247e;cursor:pointer"><div style="font-size:28px">🛡️</div><b style="display:block;margin:8px 0 4px">ADMIN</b><small>Login dashboard</small></button>
+  </div>
+  <div id="creatorAccess" style="display:none;margin-top:18px">
+   <button type="button" id="backRoleCreator" style="border:0;background:none;color:#765b8d;padding:4px 0 12px;cursor:pointer">← Kembali</button>
+   <div class="field"><label>Pilih username creator</label><select id="publicCreatorSelect"><option value="">Memuat daftar creator...</option></select></div>
+   <button class="btn primary full" id="enterCreatorBtn">Masuk sebagai Creator</button>
+  </div>
+  <div id="adminAccess" style="display:none;margin-top:18px">
+   <button type="button" id="backRoleAdmin" style="border:0;background:none;color:#765b8d;padding:4px 0 12px;cursor:pointer">← Kembali</button>
+   <div class="field"><label>Email</label><input id="cloudEmail" type="email" autocomplete="username" placeholder="Email akun admin"></div>
+   <div class="field"><label>Password</label><input id="cloudPassword" type="password" autocomplete="current-password" placeholder="Password"></div>
+   <button class="btn primary full" id="cloudLoginBtn">Login Admin</button>
+  </div>
+  <p id="cloudLoginStatus" style="font-size:11px;color:#897d96;text-align:center;margin:14px 0 0"></p>
  </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -195,11 +208,33 @@ if('serviceWorker' in navigator && (location.protocol==='https:' || location.hos
  const SUPABASE_KEY='sb_publishable_PDPxF3nEZvFpmDepyIqCEg_XJY5GZnH';
  if(!window.supabase){document.getElementById('cloudLoginStatus').textContent='Library Supabase gagal dimuat. Periksa koneksi internet.';return;}
  const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
- let cloudUser=null, syncing=false, syncTimer=null;
+ let cloudUser=null, publicCreatorMode=false, syncing=false, syncTimer=null;
  const status=(m)=>{const x=document.getElementById('cloudLoginStatus');if(x)x.textContent=m;};
  const uid=()=>crypto.randomUUID();
  const asDate=v=>v||null;
  async function login(){const email=$('cloudEmail').value.trim(),password=$('cloudPassword').value;if(!email||!password){status('Isi email dan password.');return;}$('cloudLoginBtn').disabled=true;status('Memeriksa akun...');const {data,error}=await db.auth.signInWithPassword({email,password});$('cloudLoginBtn').disabled=false;if(error){status(error.message);return;}cloudUser=data.user;await boot();}
+ async function preparePublicCreators(){
+  status('Memuat daftar creator...');
+  const {data,error}=await db.from('creators').select('id,username,display_name,is_active').eq('is_active',true).order('username');
+  const select=$('publicCreatorSelect');
+  if(error){select.innerHTML='<option value="">Daftar creator belum dapat dimuat</option>';status('Gagal membaca daftar creator: '+error.message);return;}
+  const rows=data||[];select.innerHTML='<option value="">-- Pilih username --</option>'+rows.map(c=>`<option value="${c.id}">@${String(c.username).replace(/[&<>"']/g,'')}</option>`).join('');
+  creators=rows.map(c=>({id:c.id,username:c.username,displayName:c.display_name||'',authUserId:null,isActive:c.is_active,cooperation:null}));
+  status(rows.length?`${rows.length} creator tersedia.`:'Belum ada creator aktif.');
+ }
+ async function enterPublicCreator(){
+  const id=$('publicCreatorSelect').value;if(!id){status('Pilih username creator terlebih dahulu.');return;}
+  $('enterCreatorBtn').disabled=true;status('Membuka dashboard creator...');
+  try{
+   const selected=creators.find(c=>c.id===id);if(!selected)throw new Error('Creator tidak ditemukan.');
+   activeCreator=selected;publicCreatorMode=true;
+   $('roleSwitch').textContent='Mode Creator ▾';$('adminNav').style.display='none';$('creatorNav').style.display='grid';
+   await loadCloudData();
+   activeCreator=creators.find(c=>c.id===id)||selected;
+   $('cloudLogin').style.display='none';renderCreatorMode();panel('creatorHome');subscribeRealtime();
+  }catch(e){status('Gagal memuat dashboard: '+(e.message||e));}
+  finally{$('enterCreatorBtn').disabled=false;}
+ }
  async function boot(){
   const {data:creatorRows,error}=await db.from('creators').select('*').order('created_at');
   if(error){status('Gagal membaca creators: '+error.message);await db.auth.signOut();return;}
@@ -235,8 +270,8 @@ if('serviceWorker' in navigator && (location.protocol==='https:' || location.hos
   for(const c of creators){const x=(coop.data||[]).find(z=>z.creator_id===c.id);c.cooperation=x?{start:x.start_date||'',end:x.end_date||'',products:x.products||'',sow:x.sow||'',pics:x.pics||[]}:null;}
  }
  async function flushCloud(){if(syncing)return;syncing=true;try{
-  const creatorRows=creators.map(c=>({id:c.id,username:c.username,display_name:c.displayName||null,auth_user_id:c.authUserId||null,is_active:c.isActive!==false}));
-  if(creatorRows.length){const {error}=await db.from('creators').upsert(creatorRows);if(error)throw error;}
+  if(!publicCreatorMode){const creatorRows=creators.map(c=>({id:c.id,username:c.username,display_name:c.displayName||null,auth_user_id:c.authUserId||null,is_active:c.isActive!==false}));
+   if(creatorRows.length){const {error}=await db.from('creators').upsert(creatorRows);if(error)throw error;}}
   for(const c of creators){if(c.cooperation){const {error}=await db.from('creator_cooperation').upsert({creator_id:c.id,start_date:asDate(c.cooperation.start),end_date:asDate(c.cooperation.end),products:c.cooperation.products||'-',sow:c.cooperation.sow||'-',pics:c.cooperation.pics||[],updated_at:new Date().toISOString()},{onConflict:'creator_id'});if(error)throw error;}}
   for(const p of packages){const isVideo=p.kind==='video';const {error}=await db.from('task_packages').upsert({id:p.id,creator_id:p.creatorId,kind:isVideo?'video':'live',name:p.name,live_type:isVideo?null:(p.type||'Mix'),session_count:isVideo?p.videos.length:p.sessions.length,start_date:p.start||null,end_date:p.end||null,default_start_time:isVideo?null:(p.sessions[0]?.time||null),default_duration_minutes:60,upload_start_date:isVideo?p.start:null,upload_deadline:isVideo?(p.end||null):null,updated_at:new Date().toISOString()});if(error)throw error;
    if(!isVideo){for(let i=0;i<p.sessions.length;i++){const s=p.sessions[i];if(!s.id||! /^[0-9a-f-]{36}$/i.test(s.id))s.id=uid();const {error:se}=await db.from('live_sessions').upsert({id:s.id,package_id:p.id,sequence_no:i+1,session_date:s.date,start_time:s.time,duration_minutes:60});if(se)throw se;if(s.report?.url){let reportId=s.report.id||uid();s.report.id=reportId;const {error:re}=await db.from('reports').upsert({id:reportId,package_id:p.id,creator_id:p.creatorId,report_type:'live',live_session_id:s.id,video_no:null,platform:p.type||'LIVE',url:s.report.url,actual_start:s.report.start||null,actual_end:s.report.end||null,notes:s.report.notes||'',status:'submitted',submitted_at:s.report.submittedAt||new Date().toISOString(),updated_at:new Date().toISOString()});if(re)throw re;await uploadProof(s.report,reportId);}}
@@ -250,6 +285,11 @@ if('serviceWorker' in navigator && (location.protocol==='https:' || location.hos
  save=saveCloud;
  $('cloudLoginBtn').addEventListener('click',login);
  $('cloudPassword').addEventListener('keydown',e=>{if(e.key==='Enter')login();});
+ $('chooseCreator').addEventListener('click',()=>{$('roleChooser').style.display='none';$('creatorAccess').style.display='block';$('adminAccess').style.display='none';preparePublicCreators();});
+ $('chooseAdmin').addEventListener('click',()=>{$('roleChooser').style.display='none';$('adminAccess').style.display='block';$('creatorAccess').style.display='none';status('Login khusus admin.');});
+ $('backRoleCreator').addEventListener('click',()=>{$('roleChooser').style.display='grid';$('creatorAccess').style.display='none';status('');});
+ $('backRoleAdmin').addEventListener('click',()=>{$('roleChooser').style.display='grid';$('adminAccess').style.display='none';status('');});
+ $('enterCreatorBtn').addEventListener('click',enterPublicCreator);
  $('saveCreator').onclick=async()=>{let u=$('creatorName').value.trim().replace(/^@/,'');if(!u){toast('Isi username creator.');return}if(creators.some(c=>c.username.toLowerCase()===u.toLowerCase())){toast('Username sudah ada.');return}creators.push({id:uid(),username:u,isActive:true});await flushCloud();$('creatorModal').classList.remove('show');$('creatorName').value='';renderCreators();toast('Creator ditambahkan.');};
  const oldSavePackage=savePackage;savePackage=async function(){if(!draftSchedule.length){toast('Buat jadwal terlebih dahulu.');return}const name=$('packName').value.trim();if(!name){toast('Isi nama paket.');return}const p={id:uid(),creatorId:activeCreator.id,kind:'live',name,type:$('packType').value,start:$('packStart').value,end:$('packEnd').value,sessions:draftSchedule.map(s=>({id:uid(),date:s.date,time:s.time,report:null}))};packages.push(p);await flushCloud();$('packageModal').classList.remove('show');openCreator(activeCreator.id);toast('Paket LIVE tersimpan ke cloud.');};
  saveVideoPackage=async function(){let name=$('videoPackName').value.trim(),qty=Math.max(1,Math.min(100,Number($('videoQty').value)||1)),platforms=[...document.querySelectorAll('#videoPlatforms input:checked')].map(x=>x.value),start=$('videoStartDate').value,end=$('videoEndDate').value;if(!name||!platforms.length||!start){toast('Lengkapi nama, platform, dan tanggal.');return}const p={id:uid(),kind:'video',creatorId:activeCreator.id,name,start,end,platforms,videos:Array.from({length:qty},()=>({id:uid(),deliverables:platforms.map(platform=>({platform,url:'',submittedAt:null}))}))};packages.push(p);await flushCloud();$('videoPackageModal').classList.remove('show');openCreator(activeCreator.id);toast('Paket VIDEO tersimpan ke cloud.');};
