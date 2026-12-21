@@ -178,4 +178,89 @@ if('serviceWorker' in navigator && (location.protocol==='https:' || location.hos
  navigator.serviceWorker.register('./sw.js').then(()=>{pwaStatus.textContent='Aplikasi siap dipasang. Notifikasi terjadwal memerlukan koneksi push backend.';}).catch(()=>{});
 }
 
-</script></body></html>
+</script>
+<!-- Supabase authentication + cloud sync -->
+<div id="cloudLogin" style="position:fixed;inset:0;z-index:1000;background:linear-gradient(145deg,#f2e8ff,#fff8ef);display:flex;align-items:center;justify-content:center;padding:18px">
+ <div style="width:min(420px,100%);background:#fff;border:1px solid #eadff2;border-radius:24px;padding:24px;box-shadow:0 18px 55px #4e247e20">
+  <div style="text-align:center;font-size:34px">🍊</div><h2 style="text-align:center;color:#4e247e;margin:8px 0">CUSCUS REPORT CENTER</h2><p style="text-align:center;color:#897d96;font-size:12px;margin:0 0 18px">Login untuk membuka dashboard</p>
+  <div class="field"><label>Email</label><input id="cloudEmail" type="email" autocomplete="username" placeholder="Email akun"></div>
+  <div class="field"><label>Password</label><input id="cloudPassword" type="password" autocomplete="current-password" placeholder="Password"></div>
+  <button class="btn primary full" id="cloudLoginBtn">Login</button><p id="cloudLoginStatus" style="font-size:11px;color:#897d96;text-align:center;margin:12px 0 0"></p>
+ </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+(()=>{
+ const SUPABASE_URL='https://wqnlnzxddaxymtxfkcve.supabase.co';
+ const SUPABASE_KEY='sb_publishable_PDPxF3nEZvFpmDepyIqCEg_XJY5GZnH';
+ if(!window.supabase){document.getElementById('cloudLoginStatus').textContent='Library Supabase gagal dimuat. Periksa koneksi internet.';return;}
+ const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+ let cloudUser=null, syncing=false, syncTimer=null;
+ const status=(m)=>{const x=document.getElementById('cloudLoginStatus');if(x)x.textContent=m;};
+ const uid=()=>crypto.randomUUID();
+ const asDate=v=>v||null;
+ async function login(){const email=$('cloudEmail').value.trim(),password=$('cloudPassword').value;if(!email||!password){status('Isi email dan password.');return;}$('cloudLoginBtn').disabled=true;status('Memeriksa akun...');const {data,error}=await db.auth.signInWithPassword({email,password});$('cloudLoginBtn').disabled=false;if(error){status(error.message);return;}cloudUser=data.user;await boot();}
+ async function boot(){
+  const {data:creatorRows,error}=await db.from('creators').select('*').order('created_at');
+  if(error){status('Gagal membaca creators: '+error.message);await db.auth.signOut();return;}
+  const mine=(creatorRows||[]).find(c=>c.auth_user_id===cloudUser.id);
+  const role=cloudUser.app_metadata?.role||cloudUser.user_metadata?.role;
+  if(!mine && role!=='admin'){status('Akun ini belum terhubung ke creator atau admin. Hubungi admin.');await db.auth.signOut();return;}
+  creators=(creatorRows||[]).map(c=>({id:c.id,username:c.username,displayName:c.display_name||'',authUserId:c.auth_user_id,isActive:c.is_active,cooperation:null}));
+  if(mine){activeCreator=creators.find(c=>c.id===mine.id);$('roleSwitch').textContent='Mode Creator ▾';$('adminNav').style.display='none';$('creatorNav').style.display='grid';}
+  else{$('roleSwitch').textContent='Mode Admin ▾';$('creatorNav').style.display='none';$('adminNav').style.display='grid';}
+  await loadCloudData();
+  $('cloudLogin').style.display='none';
+  if(mine){renderCreatorMode();panel('creatorHome');}else{renderCreators();renderAllCreatorReports();panel('adminHome');}
+  subscribeRealtime();
+ }
+ async function loadCloudData(){
+  const [pk,sess,rep,files,coop]=await Promise.all([
+   db.from('task_packages').select('*'),db.from('live_sessions').select('*'),db.from('reports').select('*'),db.from('report_files').select('*'),db.from('creator_cooperation').select('*')
+  ]);
+  for(const r of [pk,sess,rep,files,coop])if(r.error)throw r.error;
+  const sessions=sess.data||[], reports=rep.data||[], reportFiles=files.data||[];
+  const packageRows=pk.data||[];
+  const reportFor=(id)=>{const r=reports.find(x=>x.live_session_id===id);if(!r)return null;const f=reportFiles.find(x=>x.report_id===r.id);return {id:r.id,url:r.url,start:r.actual_start||'',end:r.actual_end||'',notes:r.notes||'',submittedAt:r.submitted_at,screenshot:f?db.storage.from('report-files').getPublicUrl(f.storage_path).data.publicUrl:''};};
+  packages=packageRows.map(p=>{
+   const own=sessions.filter(x=>x.package_id===p.id).sort((a,b)=>a.sequence_no-b.sequence_no);
+   if(p.kind==='video'){
+    const rr=reports.filter(x=>x.package_id===p.id&&x.report_type==='video');
+    const count=Math.max(p.session_count||0,...rr.map(x=>x.video_no||0));
+    const platforms=[...new Set(rr.map(x=>x.platform).filter(Boolean))];
+    return {id:p.id,creatorId:p.creator_id,kind:'video',name:p.name,start:p.upload_start_date||p.start_date||'',end:p.upload_deadline||p.end_date||'',platforms,videos:Array.from({length:count},(_,i)=>({id:p.id+'-'+(i+1),deliverables:platforms.map(platform=>{const r=rr.find(x=>x.video_no===i+1&&x.platform===platform);return {platform,url:r?.url||'',submittedAt:r?.submitted_at||null};})}))};
+   }
+   return {id:p.id,creatorId:p.creator_id,kind:'live',name:p.name,type:p.live_type||'Mix',start:p.start_date||'',end:p.end_date||'',sessions:own.map(x=>({id:x.id,date:x.session_date,time:String(x.start_time).slice(0,5),report:reportFor(x.id)}))};
+  });
+  for(const c of creators){const x=(coop.data||[]).find(z=>z.creator_id===c.id);c.cooperation=x?{start:x.start_date||'',end:x.end_date||'',products:x.products||'',sow:x.sow||'',pics:x.pics||[]}:null;}
+ }
+ async function flushCloud(){if(syncing)return;syncing=true;try{
+  const creatorRows=creators.map(c=>({id:c.id,username:c.username,display_name:c.displayName||null,auth_user_id:c.authUserId||null,is_active:c.isActive!==false}));
+  if(creatorRows.length){const {error}=await db.from('creators').upsert(creatorRows);if(error)throw error;}
+  for(const c of creators){if(c.cooperation){const {error}=await db.from('creator_cooperation').upsert({creator_id:c.id,start_date:asDate(c.cooperation.start),end_date:asDate(c.cooperation.end),products:c.cooperation.products||'-',sow:c.cooperation.sow||'-',pics:c.cooperation.pics||[],updated_at:new Date().toISOString()},{onConflict:'creator_id'});if(error)throw error;}}
+  for(const p of packages){const isVideo=p.kind==='video';const {error}=await db.from('task_packages').upsert({id:p.id,creator_id:p.creatorId,kind:isVideo?'video':'live',name:p.name,live_type:isVideo?null:(p.type||'Mix'),session_count:isVideo?p.videos.length:p.sessions.length,start_date:p.start||null,end_date:p.end||null,default_start_time:isVideo?null:(p.sessions[0]?.time||null),default_duration_minutes:60,upload_start_date:isVideo?p.start:null,upload_deadline:isVideo?(p.end||null):null,updated_at:new Date().toISOString()});if(error)throw error;
+   if(!isVideo){for(let i=0;i<p.sessions.length;i++){const s=p.sessions[i];if(!s.id||! /^[0-9a-f-]{36}$/i.test(s.id))s.id=uid();const {error:se}=await db.from('live_sessions').upsert({id:s.id,package_id:p.id,sequence_no:i+1,session_date:s.date,start_time:s.time,duration_minutes:60});if(se)throw se;if(s.report?.url){let reportId=s.report.id||uid();s.report.id=reportId;const {error:re}=await db.from('reports').upsert({id:reportId,package_id:p.id,creator_id:p.creatorId,report_type:'live',live_session_id:s.id,video_no:null,platform:p.type||'LIVE',url:s.report.url,actual_start:s.report.start||null,actual_end:s.report.end||null,notes:s.report.notes||'',status:'submitted',submitted_at:s.report.submittedAt||new Date().toISOString(),updated_at:new Date().toISOString()});if(re)throw re;await uploadProof(s.report,reportId);}}
+   }else{for(let i=0;i<p.videos.length;i++)for(const d of p.videos[i].deliverables){if(d.url){const old=(await db.from('reports').select('id').eq('package_id',p.id).eq('report_type','video').eq('video_no',i+1).eq('platform',d.platform).maybeSingle()).data;const {error:re}=await db.from('reports').upsert({id:old?.id||uid(),package_id:p.id,creator_id:p.creatorId,report_type:'video',live_session_id:null,video_no:i+1,platform:d.platform,url:d.url,actual_start:null,actual_end:null,notes:'',status:'submitted',submitted_at:d.submittedAt||new Date().toISOString(),updated_at:new Date().toISOString()});if(re)throw re;}}}
+  }
+ }catch(e){console.error(e);toast('Gagal sinkron: '+(e.message||e));}finally{syncing=false;}}
+ async function uploadProof(report,reportId){const file=$('reportFile')?.files?.[0];if(!file)return;const ext=(file.name.split('.').pop()||'jpg').toLowerCase(),path=`${reportId}/${uid()}.${ext}`;const {error}=await db.storage.from('report-files').upload(path,file,{upsert:true,contentType:file.type});if(error)throw error;const {error:fe}=await db.from('report_files').insert({id:uid(),report_id:reportId,storage_path:path,original_name:file.name,mime_type:file.type,size_bytes:file.size});if(fe)throw fe;report.screenshot=db.storage.from('report-files').getPublicUrl(path).data.publicUrl;}
+ function saveCloud(){clearTimeout(syncTimer);syncTimer=setTimeout(flushCloud,250);}
+ function subscribeRealtime(){['creators','task_packages','live_sessions','reports','report_files','creator_cooperation'].forEach(table=>{db.channel('cuscus-'+table).on('postgres_changes',{event:'*',schema:'public',table},async()=>{if(syncing)return;await loadCloudData();if(activeCreator){if($('roleSwitch').textContent.includes('Creator'))renderCreatorMode();else renderCreators();renderAllCreatorReports();}}).subscribe();});}
+ // Replace demo persistence with Supabase-backed persistence.
+ save=saveCloud;
+ $('cloudLoginBtn').addEventListener('click',login);
+ $('cloudPassword').addEventListener('keydown',e=>{if(e.key==='Enter')login();});
+ $('saveCreator').onclick=async()=>{let u=$('creatorName').value.trim().replace(/^@/,'');if(!u){toast('Isi username creator.');return}if(creators.some(c=>c.username.toLowerCase()===u.toLowerCase())){toast('Username sudah ada.');return}creators.push({id:uid(),username:u,isActive:true});await flushCloud();$('creatorModal').classList.remove('show');$('creatorName').value='';renderCreators();toast('Creator ditambahkan.');};
+ const oldSavePackage=savePackage;savePackage=async function(){if(!draftSchedule.length){toast('Buat jadwal terlebih dahulu.');return}const name=$('packName').value.trim();if(!name){toast('Isi nama paket.');return}const p={id:uid(),creatorId:activeCreator.id,kind:'live',name,type:$('packType').value,start:$('packStart').value,end:$('packEnd').value,sessions:draftSchedule.map(s=>({id:uid(),date:s.date,time:s.time,report:null}))};packages.push(p);await flushCloud();$('packageModal').classList.remove('show');openCreator(activeCreator.id);toast('Paket LIVE tersimpan ke cloud.');};
+ saveVideoPackage=async function(){let name=$('videoPackName').value.trim(),qty=Math.max(1,Math.min(100,Number($('videoQty').value)||1)),platforms=[...document.querySelectorAll('#videoPlatforms input:checked')].map(x=>x.value),start=$('videoStartDate').value,end=$('videoEndDate').value;if(!name||!platforms.length||!start){toast('Lengkapi nama, platform, dan tanggal.');return}const p={id:uid(),kind:'video',creatorId:activeCreator.id,name,start,end,platforms,videos:Array.from({length:qty},()=>({id:uid(),deliverables:platforms.map(platform=>({platform,url:'',submittedAt:null}))}))};packages.push(p);await flushCloud();$('videoPackageModal').classList.remove('show');openCreator(activeCreator.id);toast('Paket VIDEO tersimpan ke cloud.');};
+ saveCooperation=async function(){if(!activeCreator)return;activeCreator.cooperation={start:$('coopStart').value,end:$('coopEnd').value,products:$('coopProducts').value.trim()||'-',sow:$('coopSow').value.trim()||'-',pics:[...coopPicDraft]};await flushCloud();renderSavedCooperation();$('cooperationCard').hidden=true;$('savedCooperationCard').hidden=false;toast('Kerja sama tersimpan ke cloud.');};
+ $('sendReport').onclick=async()=>{let url=$('reportUrl').value.trim(),file=$('reportFile').files[0],start=$('actualStart').value,end=$('actualEnd').value;if(!url||!file||!start||!end){toast('Link, screenshot, dan jam wajib diisi.');return}try{new URL(url)}catch{toast('Link live tidak valid.');return}if(file.size>8*1024*1024){toast('File maksimal 8 MB.');return}activeSession.report={url,start,end,notes:$('reportNotes').value,submittedAt:new Date().toISOString()};await flushCloud();$('reportModal').classList.remove('show');openCreatorPackage(activePackage.id);renderCreatorMode();toast('Report tersimpan ke Supabase.');if(activePackage.sessions.every(s=>s.report))setTimeout(celebrate,250);};
+ // Video report submission now persists through the same cloud adapter.
+ submitVideoLink=async function(pid,vid,j){let p=packages.find(x=>x.id===pid),v=p.videos.find(x=>x.id===vid),d=v.deliverables[j],input=$('videoLink_'+p.videos.indexOf(v)+'_'+j),url=input.value.trim();try{new URL(url)}catch{toast('Link tidak valid.');return}d.url=url;d.submittedAt=new Date().toISOString();await flushCloud();openCreatorVideoPackage(pid);renderCreatorMode();toast('Link video tersimpan ke cloud.');};
+ // Creator account can only see the creator attached to the authenticated Supabase user.
+ $('roleSwitch').onclick=()=>{if(cloudUser?.app_metadata?.role==='admin'||cloudUser?.user_metadata?.role==='admin'){if($('roleSwitch').textContent.includes('Admin')){toast('Pilih creator dari daftar dashboard admin.');return}else{$('roleSwitch').textContent='Mode Admin ▾';$('creatorNav').style.display='none';$('adminNav').style.display='grid';renderCreators();panel('adminHome');}}else{toast('Akun creator tidak dapat membuka mode admin.');}};
+ db.auth.getSession().then(({data})=>{if(data.session){cloudUser=data.session.user;boot().catch(e=>status('Gagal memuat data: '+e.message));}});
+})();
+</script>
+
+</body></html>
